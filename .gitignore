@@ -7,5 +7,7 @@ __pycache__/
 .ruff_cache/
 *.backup
 *.xlsx
-!examples/*.xlsx
+!examples/plants.xlsx
+custom.toml
+backups/
 *.log
