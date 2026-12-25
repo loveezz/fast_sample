@@ -1,88 +1,38 @@
 import os
-import secrets
-from typing import Annotated
+from decimal import Decimal
+from typing import ClassVar
 
-from fastapi import Depends, FastAPI, HTTPException, Query
-from fastapi.responses import FileResponse
-from fastapi.security import HTTPBasic, HTTPBasicCredentials
-from psycopg import sql
-from psycopg.rows import dict_row
+from dotenv import load_dotenv
+from fastapi import FastAPI
+from pydantic import BaseModel
+from sqlalchemy import column, create_engine, select, table
+from sqlalchemy.engine import make_url
 
-from catalog import CONFIG, LABELS, ROOT, SELECT, connect
+load_dotenv()
+url = make_url(os.environ["DATABASE_URL"])
+if url.drivername == "postgresql":
+    url = url.set(drivername="postgresql+psycopg")
 
-basic = HTTPBasic(auto_error=False)
-user = os.getenv("APP_USER")
-password = os.getenv("APP_PASSWORD")
-if bool(user) != bool(password):
-    raise RuntimeError("Укажите обе переменные APP_USER и APP_PASSWORD")
-
-
-def authorize(credentials: Annotated[HTTPBasicCredentials | None, Depends(basic)]):
-    """Учебный режим с одной учётной записью для всего каталога."""
-    if not user:
-        return
-    if credentials:
-        valid_user = secrets.compare_digest(
-            credentials.username.encode(), user.encode()
-        )
-        valid_password = secrets.compare_digest(
-            credentials.password.encode(), password.encode()
-        )
-        if valid_user and valid_password:
-            return
-    raise HTTPException(401, "Требуется вход", headers={"WWW-Authenticate": "Basic"})
+engine = create_engine(url, pool_pre_ping=True)
+app = FastAPI()
 
 
-app = FastAPI(title=CONFIG["title"], dependencies=[Depends(authorize)])
+class Item(BaseModel):
+    # Укажите имя существующей таблицы и нужные столбцы.
+    table_name: ClassVar[str] = "products"
+
+    sku: str
+    name: str
+    price: Decimal
+    stock: int
 
 
-@app.get("/", include_in_schema=False)
-def home():
-    return FileResponse(ROOT / "index.html")
+# SQLAlchemy берёт имена столбцов из модели, без повторного описания полей.
+items = table(Item.table_name, *(column(name) for name in Item.model_fields))
 
 
-@app.get("/api/config")
-def settings():
-    return {"theme": CONFIG, "labels": LABELS}
-
-
-@app.get("/api/products")
-def products(
-    q: str = Query("", max_length=120),
-    category: str = "",
-    limit: int = Query(30, ge=1, le=100),
-    offset: int = Query(0, ge=0),
-):
-    """Список товаров с поиском, фильтром и постраничной выдачей."""
-    # ICU поддерживает поиск по кириллице даже в базе с локалью C.
-    where = sql.SQL("""
-        WHERE strpos(lower((p.name || ' ' || p.sku) COLLATE "und-x-icu"), lower(%s COLLATE "und-x-icu")) > 0
-        AND (%s = '' OR c.name = %s)
-    """)
-    params = (q.strip(), category, category)
-    with connect() as db, db.cursor(row_factory=dict_row) as cur:
-        total = cur.execute(
-            sql.SQL("SELECT count(*) AS n FROM ({}) t").format(SELECT + where), params
-        ).fetchone()["n"]
-        items = cur.execute(
-            SELECT + where + sql.SQL(" ORDER BY p.sku LIMIT %s OFFSET %s"),
-            (*params, limit, offset),
-        ).fetchall()
-        return {"items": items, "total": total}
-
-
-@app.get("/api/categories")
-def categories():
-    with connect() as db:
-        return [
-            row[0] for row in db.execute("SELECT name FROM categories ORDER BY name")
-        ]
-
-
-@app.get("/api/products/{sku:path}")
-def product(sku: str):
-    with connect() as db, db.cursor(row_factory=dict_row) as cur:
-        item = cur.execute(SELECT + sql.SQL(" WHERE p.sku = %s"), (sku,)).fetchone()
-        if item is None:
-            raise HTTPException(404, "Артикул не найден")
-        return item
+@app.get("/items")
+def get_items() -> list[Item]:
+    with engine.connect() as connection:
+        rows = connection.execute(select(items)).mappings()
+        return [Item.model_validate(row) for row in rows]
