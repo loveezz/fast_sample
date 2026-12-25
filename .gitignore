@@ -1,0 +1,11 @@
+.venv/
+.env
+.pgtest/
+.local/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+*.backup
+*.xlsx
+!examples/*.xlsx
+*.log
